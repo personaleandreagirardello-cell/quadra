@@ -158,13 +158,13 @@ function ask(title, text, okLabel, fn) {
 }
 
 let toastTimer;
-function toast(msg, undo) {
+function toast(msg, undo, label = 'Annulla', ms) {
   const t = $('#toast');
-  t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button id="undo">Annulla</button>' : ''}`;
+  t.innerHTML = `<span>${esc(msg)}</span>${undo ? `<button id="undo">${esc(label)}</button>` : ''}`;
   t.classList.add('on');
   if (undo) t.querySelector('#undo').onclick = () => { undo(); t.classList.remove('on'); };
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('on'), undo ? 6000 : 2500);
+  toastTimer = setTimeout(() => t.classList.remove('on'), ms || (undo ? 6000 : 2500));
 }
 
 /* ---------- Budget ---------- */
@@ -1057,6 +1057,13 @@ document.addEventListener('visibilitychange', () => {
 });
 try { navigator.storage?.persist?.().catch(() => {}); } catch (e) {}
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  const hadSW = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  }).catch(() => {});
+  // Una nuova versione è stata installata: propone di ricaricare (i dati restano sul dispositivo).
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadSW) toast('Nuova versione di Quadra pronta', () => location.reload(), 'Aggiorna', 30000);
+  });
 }
 }

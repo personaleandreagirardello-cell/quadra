@@ -1,10 +1,10 @@
 // Quadra: funzionamento offline. Cambia VERSION a ogni rilascio per aggiornare la cache.
-const VERSION = 'quadra-0.4.0';
+const VERSION = 'quadra-0.4.1';
 const FILES = ['./', 'index.html', 'css/app.css', 'js/app.js', 'manifest.webmanifest',
   'fonts/nunito.woff2', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES)));
+  e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES.map(f => new Request(f, {cache: 'reload'})))));
   self.skipWaiting();
 });
 
