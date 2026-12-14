@@ -108,11 +108,12 @@ function compute(month) {
 }
 
 /* ---------- interfaccia di base ---------- */
-const V = {tab: 'budget', acc: null, manage: false, month: monthOf(today())};
+const V = {tab: 'budget', acc: null, manage: false, month: monthOf(today()), q: '', qAcc: '', limit: 200};
 function go(tab) { V.tab = tab; V.acc = null; V.manage = false; render(); main.scrollTop = 0; }
 function render() {
   main.innerHTML = V.tab === 'budget' ? vBudget()
     : V.tab === 'conti' ? (V.acc ? vRegister() : vAccounts())
+    : V.tab === 'spese' ? vSpese()
     : V.tab === 'ricorrenti' ? vRecurring()
     : V.manage ? vManage() : vMore();
   document.querySelectorAll('.tab [data-tab]').forEach(b => b.classList.toggle('on', b.dataset.tab === V.tab));
@@ -157,10 +158,10 @@ function vBudget() {
     <button class="btn pri wide" data-act="addAcc">Aggiungi il primo conto</button>
     <button class="btn wide" data-act="sample">Prova con dati di esempio</button></div>`;
   const {cats, rta} = compute(V.month);
-  const cls = rta < 0 ? 'neg' : rta === 0 ? 'zero' : '';
+  const cls = rta < 0 ? 'neg' : rta === 0 ? 'zero' : 'pos';
   const hint = rta > 0 ? 'Dai un compito a questi euro: tocca una categoria per assegnarli.'
-    : rta === 0 ? 'Ogni euro ha un compito.'
-    : 'Hai assegnato più di quanto hai: togli qualcosa da una categoria.';
+    : rta === 0 ? 'Tutto assegnato: ogni euro ha un compito.'
+    : 'Hai assegnato più di quanto hai. Tocca qui per scegliere da dove toglierli.';
   const groups = byOrder(S.groups).map(g => {
     const cs = byOrder(S.categories.filter(c => c.groupId === g.id && (!c.hidden || cats[c.id].avail)));
     if (!cs.length) return '';
@@ -168,48 +169,154 @@ function vBudget() {
     return `<section class="grp"><div class="gh"><span>${esc(g.name)}</span><span>${eur(tot)}</span></div>
       <div class="env">${cs.map(c => catRow(c, cats[c.id])).join('')}</div></section>`;
   }).join('');
+  const card = `<small>Da assegnare</small><b>${eur(rta)}</b><p>${hint}</p>`;
   return `<header class="hd"><h1>Budget</h1><div class="mon">
     <button data-act="prevM" aria-label="Mese precedente">‹</button><span>${mLabel(V.month)}</span>
     <button data-act="nextM" aria-label="Mese successivo">›</button></div></header>
-    <div class="tba ${cls}"><small>Da assegnare</small><b>${eur(rta)}</b><p>${hint}</p></div>${groups}`;
+    ${rta < 0 ? `<button class="tba neg" data-act="fixRta">${card}</button>` : `<div class="tba ${cls}">${card}</div>`}${groups}`;
+}
+
+/* Obiettivi: "X € ogni mese" oppure "X € entro un mese". Restituisce quanto serve questo mese. */
+const monthsBetween = (a, b) => (+b.slice(0, 4) * 12 + +b.slice(5)) - (+a.slice(0, 4) * 12 + +a.slice(5));
+const mShort = m => MESI[+m.slice(5) - 1].toLowerCase() + ' ' + m.slice(0, 4);
+function targetInfo(c, d, month) {
+  const t = c.target;
+  if (!t) return null;
+  if (t.type === 'month') {
+    const rem = Math.max(0, t.amount - d.assigned);
+    return {rem, need: t.amount, text: rem ? `Servono ancora ${eur(rem)} questo mese` : `Obiettivo del mese coperto · ${eur(t.amount)}`};
+  }
+  const left = monthsBetween(month, t.by) + 1;
+  if (d.avail >= t.amount) return {rem: 0, need: 0, pct: 100, text: `Obiettivo raggiunto · ${eur(t.amount)} entro ${mShort(t.by)}`};
+  if (left <= 0) return {rem: 0, need: 0, pct: Math.max(0, d.avail) / t.amount * 100, text: `Scadenza passata · mancano ${eur(t.amount - d.avail)}`};
+  const need = Math.max(0, Math.ceil((t.amount - d.carry) / left));
+  const rem = Math.max(0, need - d.assigned);
+  return {rem, need, pct: Math.max(0, d.avail) / t.amount * 100,
+    text: rem ? `Servono ${eur(rem)} questo mese per avere ${eur(t.amount)} entro ${mShort(t.by)}`
+      : `In linea per ${eur(t.amount)} entro ${mShort(t.by)}`};
 }
 function catRow(c, d) {
   const spent = Math.max(0, -d.activity);
   const base = d.carry + d.assigned;
-  const pct = base > 0 ? Math.min(100, spent / base * 100) : spent ? 100 : 0;
-  const cls = d.avail < 0 ? 'bad' : d.avail > 0 ? 'ok' : 'zero';
+  const ti = targetInfo(c, d, V.month);
+  let pct = base > 0 ? Math.min(100, spent / base * 100) : spent ? 100 : 0;
+  if (ti?.pct !== undefined && !spent) pct = Math.min(100, ti.pct);
+  const cls = d.avail < 0 ? 'bad' : ti?.rem ? 'warn' : d.avail > 0 ? 'ok' : 'zero';
   return `<button class="cat" data-act="cat" data-id="${c.id}">
     <span class="r1"><span class="nm">${esc(c.name)}</span><span class="pill ${cls}">${eur(d.avail)}</span></span>
-    <span class="trk"><span class="${d.avail < 0 ? 'over' : ''}" style="width:${pct}%"></span></span>
+    <span class="trk"><span class="${d.avail < 0 ? 'over' : ti?.rem ? 'part' : ''}" style="width:${pct}%"></span></span>
+    ${d.avail < 0 ? `<span class="note bad-t">Sforato di ${eur(-d.avail)}: tocca per coprirlo</span>`
+      : ti ? `<span class="note ${ti.rem ? '' : 'ok-t'}">${ti.text}</span>` : ''}
     <span class="r2"><span>Assegnati ${eur(d.assigned)}</span><span>Spesi ${eur(spent)}</span></span></button>`;
 }
+
+function addAssigned(month, id, delta) {
+  S.assigned[month] ??= {};
+  const v = (S.assigned[month][id] || 0) + delta;
+  if (v) S.assigned[month][id] = v; else delete S.assigned[month][id];
+  if (!Object.keys(S.assigned[month]).length) delete S.assigned[month];
+}
+
+/* Chiede da dove prendere i soldi mancanti.
+   target = id di una categoria sforata, oppure null per un "Da assegnare" negativo. */
+function coverSheet(month, target, need, title) {
+  const {cats, rta} = compute(month);
+  const srcs = S.categories.filter(c => c.id !== target && cats[c.id].avail > 0)
+    .sort((a, b) => cats[b.id].avail - cats[a.id].avail);
+  const rows = [];
+  if (target && rta > 0) rows.push(['ready', 'Da assegnare', rta]);
+  srcs.forEach(c => rows.push([c.id, c.name, cats[c.id].avail]));
+  const tName = target ? catName(target) : 'Da assegnare';
+  sheet(`<h2>${esc(title || `Copri ${eur(need)}`)}</h2>
+    <p class="sub">${target ? `${esc(tName)} è sforata di ${eur(need)}` : `Hai assegnato ${eur(need)} più di quanto hai`}. Da dove prendi i soldi?</p>
+    ${rows.length ? `<div class="env">${rows.map(([id, n, av]) => `<button class="li" data-src="${id}">
+      <span><span class="nm">${esc(n)}</span><small>Disponibili ${eur(av)}</small></span>
+      <span class="pill ok">prendi ${eur(Math.min(need, av))}</span></button>`).join('')}</div>`
+      : '<div class="empty"><p>Nessuna categoria ha soldi disponibili questo mese.</p></div>'}
+    <button class="btn wide" id="cv-later">Più tardi</button>
+    ${target ? '<button class="btn wide" id="cv-open">Apri la categoria</button>' : ''}`, s => {
+    s.querySelector('#cv-later').onclick = closeSheet;
+    if (target) s.querySelector('#cv-open').onclick = () => assignSheet(target);
+    s.querySelectorAll('[data-src]').forEach(b => b.onclick = () => {
+      const id = b.dataset.src, av = rows.find(r => r[0] === id)[2], x = Math.min(need, av);
+      if (id !== 'ready') addAssigned(month, id, -x);
+      if (target) addAssigned(month, target, x);
+      save(); closeSheet(); render();
+      toast(`Spostati ${eur(x)} da ${id === 'ready' ? 'Da assegnare' : catName(id)}`);
+      if (x < need) coverSheet(month, target, need - x);
+    });
+  });
+}
+
 function assignSheet(id) {
   const c = S.categories.find(x => x.id === id);
   const d = compute(V.month).cats[id];
   const p = compute(addMonth(V.month, -1)).cats[id];
   const lastSpent = Math.max(0, -p.activity);
+  const ti = targetInfo(c, d, V.month);
+  const t = c.target;
   sheet(`<h2>${esc(c.name)}</h2><p class="sub">${mLabel(V.month)}</p>
     <dl class="kv"><dt>Riportato dal mese prima</dt><dd>${eur(d.carry)}</dd><dt>Spesi questo mese</dt><dd>${eur(Math.max(0, -d.activity))}</dd>
     <dt>Disponibile</dt><dd class="${d.avail < 0 ? 'amt neg' : ''}">${eur(d.avail)}</dd></dl>
+    ${d.avail < 0 ? `<button class="btn pri wide" id="a-cover">Copri lo sforamento di ${eur(-d.avail)}</button>` : ''}
     <label for="asg">Assegnato in ${MESI[+V.month.slice(5) - 1].toLowerCase()}</label>
     <input id="asg" class="big" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${fmtIn(d.assigned)}">
     <div class="chips">
-      ${d.avail < 0 ? `<button data-v="${d.assigned - d.avail}">Copri lo sforamento</button>` : ''}
+      ${ti?.rem ? `<button data-v="${d.assigned + ti.rem}">Assegna quanto serve · ${eur(ti.rem)}</button>` : ''}
       <button data-v="${p.assigned}">Come il mese scorso · ${eur(p.assigned)}</button>
       <button data-v="${lastSpent}">Speso il mese scorso · ${eur(lastSpent)}</button>
       <button data-v="0">Azzera</button></div>
     <p class="err" id="a-err"></p>
-    <button class="btn pri wide" id="a-save">Salva</button>`, s => {
+    <button class="btn pri wide" id="a-save">Salva</button>
+    <div class="goal"><div><b>Obiettivo</b><small>${t ? esc(t.type === 'month' ? `${eur(t.amount)} ogni mese` : `${eur(t.amount)} entro ${mShort(t.by)}`)
+      : 'Per una spesa futura: quanto ti serve e entro quando'}</small></div>
+      <button class="mini" id="a-goal">${t ? 'Modifica' : 'Imposta'}</button></div>`, s => {
     const inp = s.querySelector('#asg');
     s.querySelectorAll('.chips button').forEach(b => b.onclick = () => { inp.value = fmtIn(+b.dataset.v); inp.focus(); });
+    s.querySelector('#a-goal').onclick = () => targetSheet(c);
+    if (d.avail < 0) s.querySelector('#a-cover').onclick = () => coverSheet(V.month, id, -d.avail);
     s.querySelector('#a-save').onclick = () => {
       const v = parseAmt(inp.value);
       if (Number.isNaN(v) || v < 0) { s.querySelector('#a-err').textContent = 'Scrivi un importo valido, per esempio 120,50'; return; }
-      S.assigned[V.month] ??= {};
-      if (v) S.assigned[V.month][id] = v; else delete S.assigned[V.month][id];
-      if (!Object.keys(S.assigned[V.month]).length) delete S.assigned[V.month];
+      addAssigned(V.month, id, v - d.assigned);
       save(); closeSheet(); render();
+      const r = compute(V.month).rta;
+      if (v > d.assigned && r < 0) coverSheet(V.month, null, -r, 'Non hai abbastanza da assegnare');
     };
+  });
+}
+
+function targetSheet(c) {
+  const t = c.target;
+  let type = t?.type || 'date';
+  sheet(`<h2>Obiettivo per ${esc(c.name)}</h2>
+    <div class="seg two" role="group" aria-label="Tipo di obiettivo"><button data-k="date">Entro una data</button><button data-k="month">Ogni mese</button></div>
+    <label for="g-amt">Mi servono</label><input id="g-amt" class="big" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${fmtIn(t?.amount)}">
+    <div id="g-byf"><label for="g-by">Entro</label><input id="g-by" type="month" value="${t?.by || addMonth(monthOf(today()), 6)}" min="${monthOf(today())}"></div>
+    <p class="help" id="g-help"></p>
+    <p class="err" id="g-err"></p>
+    <button class="btn pri wide" id="g-save">Salva obiettivo</button>
+    ${t ? '<button class="btn danger wide" id="g-del">Togli obiettivo</button>' : ''}`, s => {
+    const q = x => s.querySelector(x);
+    const setType = k => {
+      type = k;
+      s.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.k === k));
+      q('#g-byf').classList.toggle('hide', k !== 'date');
+      q('#g-help').textContent = k === 'date'
+        ? 'Per una spesa futura, come le vacanze o il bollo auto: Quadra divide la cifra nei mesi che mancano e ti dice quanto mettere da parte.'
+        : 'Per le spese di ogni mese: Quadra ti segnala se hai assegnato meno di questa cifra.';
+    };
+    s.querySelectorAll('.seg button').forEach(b => b.onclick = () => setType(b.dataset.k));
+    setType(type);
+    q('#g-save').onclick = () => {
+      const amount = parseAmt(q('#g-amt').value);
+      if (!(amount > 0)) { q('#g-err').textContent = 'Scrivi quanto ti serve'; return; }
+      const by = q('#g-by').value;
+      if (type === 'date' && !/^\d{4}-\d{2}$/.test(by)) { q('#g-err').textContent = 'Scegli il mese entro cui ti serve'; return; }
+      c.target = type === 'date' ? {type, amount, by} : {type, amount};
+      save(); closeSheet(); render(); toast('Obiettivo salvato');
+    };
+    if (t) q('#g-del').onclick = () => { delete c.target; save(); closeSheet(); render(); toast('Obiettivo tolto'); };
   });
 }
 
@@ -233,10 +340,10 @@ function txLabel(t) {
   }
   return {title: t.payee || (t.amount > 0 ? 'Entrata' : 'Uscita'), sub: catName(t.cat)};
 }
-function txRow(t) {
+function txRow(t, showAcc) {
   const l = txLabel(t);
   return `<button class="li" data-act="tx" data-id="${t.id}"><span><span class="nm">${esc(l.title)}</span>
-    <small>${dLabel(t.date)} · ${esc(l.sub)}${t.memo ? ' · ' + esc(t.memo) : ''}</small></span>
+    <small>${showAcc ? esc(accName(t.acc)) : dLabel(t.date)} · ${esc(l.sub)}${t.memo ? ' · ' + esc(t.memo) : ''}</small></span>
     <span class="amt ${t.amount > 0 ? 'pos' : ''}">${t.amount > 0 ? '+' : ''}${eur(t.amount)}</span></button>`;
 }
 function vRegister() {
@@ -350,6 +457,7 @@ function txSheet(t, accId) {
       if (!(amt > 0)) { err.textContent = 'Scrivi un importo maggiore di zero'; return; }
       const date = q('#t-date').value || today();
       const acc = q('#t-acc').value, memo = q('#t-memo').value.trim(), ts = Date.now();
+      const before = kind === 'giro' ? null : compute(monthOf(date)).cats[cat]?.avail;
       if (kind === 'giro') {
         const to = q('#t-to').value;
         if (to === acc) { err.textContent = 'Scegli due conti diversi'; return; }
@@ -363,6 +471,8 @@ function txSheet(t, accId) {
         S.tx.push({id: ed && !t.transfer ? t.id : uid(), date, acc, payee: q('#t-pay').value.trim(), cat, amount: kind === 'out' ? -amt : amt, memo, ts});
       }
       save(); closeSheet(); render(); toast(ed ? 'Transazione aggiornata' : 'Transazione salvata');
+      const after = before == null || cat === 'ready' ? null : compute(monthOf(date)).cats[cat]?.avail;
+      if (after < 0 && after < before) coverSheet(monthOf(date), cat, -after, `Hai superato il budget di ${catName(cat)}`);
     };
     if (ed) q('#t-del').onclick = () => {
       const snap = snapshot();
@@ -371,6 +481,30 @@ function txSheet(t, accId) {
   });
 }
 function removeTx(t) { S.tx = S.tx.filter(x => x.id !== t.id && x.id !== t.transfer); }
+
+/* ---------- Spese: tutte le transazioni ---------- */
+function vSpese() {
+  return `<header class="hd"><h1>Spese</h1></header>
+    <div class="filters"><input id="s-q" type="search" placeholder="Cerca" autocomplete="off" value="${esc(V.q)}" aria-label="Cerca">
+    <select id="s-acc" aria-label="Conto"><option value="">Tutti i conti</option>${S.accounts.map(a => `<option value="${a.id}" ${V.qAcc === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div>
+    <div id="s-list">${speseList()}</div>
+    <div class="dock"><button class="btn pri" data-act="newTx">Nuova transazione</button></div>`;
+}
+function speseList() {
+  const q = V.q.trim().toLowerCase();
+  const txs = S.tx.filter(t => (!V.qAcc || t.acc === V.qAcc) && (!q || [txLabel(t).title, txLabel(t).sub, t.memo, accName(t.acc)].join(' ').toLowerCase().includes(q)))
+    .sort((x, y) => y.date.localeCompare(x.date) || y.ts - x.ts);
+  if (!txs.length) return `<div class="grp empty"><b>${S.tx.length ? 'Nessun risultato' : 'Nessuna transazione'}</b><p>${S.tx.length ? 'Prova con un\'altra ricerca.' : 'Registra la prima spesa con il pulsante qui sotto.'}</p></div>`;
+  const shown = txs.slice(0, V.limit), days = {};
+  shown.forEach(t => (days[t.date] ??= []).push(t));
+  const t0 = today(), d = new Date(); d.setDate(d.getDate() - 1);
+  const ieri = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return Object.entries(days).map(([day, ts]) => {
+    const tot = ts.filter(t => !t.transfer).reduce((s, t) => s + t.amount, 0);
+    return `<section class="grp"><div class="gh"><span>${day === t0 ? 'Oggi' : day === ieri ? 'Ieri' : dLabel(day)}</span><span>${tot ? eur(tot) : ''}</span></div>
+      <div class="env">${ts.map(t => txRow(t, true)).join('')}</div></section>`;
+  }).join('') + (txs.length > V.limit ? `<button class="btn wide" data-act="more">Mostra altre ${Math.min(200, txs.length - V.limit)}</button>` : '');
+}
 
 /* ---------- Ricorrenti (prossimo passo) ---------- */
 function vRecurring() {
@@ -389,7 +523,7 @@ function vMore() {
     <section class="grp"><div class="gh"><span>Dati</span></div><div class="env">
       <button class="li" data-act="sample"><span><span class="nm">Carica dati di esempio</span><small>Per provare l'app; sostituisce i dati attuali</small></span><span class="chev">›</span></button>
       <button class="li" data-act="reset"><span><span class="nm amt neg">Cancella tutti i dati</span></span></button></div></section>
-    <p class="foot">Quadra 0.1 · i tuoi dati restano su questo dispositivo</p>`;
+    <p class="foot">Quadra 0.2 · i tuoi dati restano su questo dispositivo</p>`;
 }
 function vManage() {
   const groups = byOrder(S.groups).map(g => {
@@ -508,6 +642,9 @@ function sample() {
   A(pm, 'Affitto o mutuo', 65000); A(pm, 'Spesa', 40000); A(pm, 'Bollette', 12000); A(pm, 'Fondo emergenza', 25000);
   A(m, 'Affitto o mutuo', 65000); A(m, 'Spesa', 40000); A(m, 'Bollette', 12000); A(m, 'Internet e telefono', 2990);
   A(m, 'Trasporti', 12000); A(m, 'Ristoranti', 10000); A(m, 'Regali', 15000); A(m, 'Fondo emergenza', 20000);
+  d.categories.find(c => c.name === 'Vacanze').target = {type: 'date', amount: 120000, by: addMonth(m, 7)};
+  d.categories.find(c => c.name === 'Spesa').target = {type: 'month', amount: 40000};
+  d.categories.find(c => c.name === 'Ristoranti').target = {type: 'month', amount: 12000};
   return d;
 }
 
@@ -515,7 +652,12 @@ function sample() {
 const ACT = {
   prevM: () => { V.month = addMonth(V.month, -1); render(); },
   nextM: () => { V.month = addMonth(V.month, 1); render(); },
-  cat: id => assignSheet(id),
+  cat: id => {
+    const d = compute(V.month).cats[id];
+    d.avail < 0 ? coverSheet(V.month, id, -d.avail) : assignSheet(id);
+  },
+  fixRta: () => coverSheet(V.month, null, -compute(V.month).rta),
+  more: () => { V.limit += 200; render(); },
   addAcc: () => accountSheet(),
   acc: id => { V.acc = id; render(); main.scrollTop = 0; },
   back: () => { V.acc = null; render(); },
@@ -541,11 +683,14 @@ main.addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
   if (b) ACT[b.dataset.act]?.(b.dataset.id);
 });
+main.addEventListener('input', e => {
+  if (e.target.id === 's-q') { V.q = e.target.value; V.limit = 200; $('#s-list').innerHTML = speseList(); }
+});
 main.addEventListener('change', e => {
+  if (e.target.id === 's-acc') { V.qAcc = e.target.value; V.limit = 200; $('#s-list').innerHTML = speseList(); }
   if (e.target.id === 'imp' && e.target.files[0]) { importBackup(e.target.files[0]); e.target.value = ''; }
 });
 document.querySelectorAll('.tab [data-tab]').forEach(b => b.onclick = () => go(b.dataset.tab));
-$('.tab [data-new]').onclick = () => txSheet(null);
 
 render();
 try { navigator.storage?.persist?.().catch(() => {}); } catch (e) {}
