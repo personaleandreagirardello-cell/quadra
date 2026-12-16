@@ -14,13 +14,51 @@ const eur = c => {
   return (c < 0 ? '-' : '') + int + ',' + pad(a % 100) + '\u00a0€';
 };
 const fmtIn = c => c ? (c / 100).toFixed(2).replace('.', ',') : '';
-function parseAmt(s) {
-  s = String(s ?? '').trim().replace(/[\s€]/g, '');
-  if (!s) return 0;
+function parseNum(s) {
   if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
-  else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
   const n = Number(s);
-  return Number.isFinite(n) ? Math.round(n * 100) : NaN;
+  return Number.isFinite(n) ? n : NaN;
+}
+/* Importo in centesimi. Accetta anche calcoli: 120+35,50 · 300/3 · (40+10)*2.
+   Con base (l'importo già presente) un operatore iniziale lavora su quello: "+50" aggiunge 50. */
+function parseAmt(s, base) {
+  s = String(s ?? '').replace(/[\s€]/g, '').replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-');
+  if (!s) return 0;
+  if (base != null && /^[+\-*/]/.test(s)) s = '(' + base / 100 + ')' + s;
+  const tk = s.match(/\d[\d.,]*|[+\-*/()]/g) || [];
+  if (tk.join('') !== s) return NaN;
+  let i = 0;
+  const expr = () => { let v = term(); while (tk[i] === '+' || tk[i] === '-') v = tk[i++] === '+' ? v + term() : v - term(); return v; };
+  const term = () => { let v = fact(); while (tk[i] === '*' || tk[i] === '/') v = tk[i++] === '*' ? v * fact() : v / fact(); return v; };
+  const fact = () => {
+    const x = tk[i++];
+    if (x === '-') return -fact();
+    if (x === '+') return fact();
+    if (x === '(') { const v = expr(); if (tk[i++] !== ')') return NaN; return v; }
+    return x == null ? NaN : parseNum(x);
+  };
+  const v = expr();
+  return i === tk.length && Number.isFinite(v) ? Math.round(v * 100) : NaN;
+}
+const OPS = `<div class="ops">${[['+', 'Più'], ['−', 'Meno'], ['×', 'Per'], ['÷', 'Diviso']].map(([o, l]) =>
+  `<button type="button" data-op="${o}" aria-label="${l}">${o}</button>`).join('')}<span class="calc" aria-live="polite"></span></div>`;
+/* Tasti + − × ÷ sotto un campo importo (la tastiera numerica di iPhone non li ha) e anteprima del risultato. */
+function wireCalc(s, inp, base) {
+  const out = s.querySelector('.calc');
+  const upd = () => {
+    const v = inp.value.trim();
+    if (!/[+\-−*×/÷]/.test(v.replace(/^-/, ''))) { out.textContent = ''; return; }
+    const r = parseAmt(v, base);
+    out.textContent = Number.isNaN(r) ? '…' : '= ' + eur(r);
+  };
+  inp.addEventListener('input', upd);
+  s.querySelectorAll('.ops [data-op]').forEach(b => {
+    b.addEventListener('pointerdown', e => e.preventDefault());
+    b.onclick = () => { inp.value = inp.value.replace(/[+\-−×÷*/]$/, '') + b.dataset.op; inp.focus(); upd(); };
+  });
+  upd();
+  return upd;
 }
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const monthOf = d => d.slice(0, 7);
@@ -305,6 +343,7 @@ function assignSheet(id) {
     ${d.avail < 0 ? `<button class="btn pri wide" id="a-cover">Copri lo sforamento di ${eur(-d.avail)}</button>` : ''}
     <label for="asg">Assegnato in ${MESI[+V.month.slice(5) - 1].toLowerCase()}</label>
     <input id="asg" class="big" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${fmtIn(d.assigned)}">
+    ${OPS}<p class="help">Puoi fare i calcoli: aggiungi «+50» dopo l'importo per assegnare 50 € in più.</p>
     <div class="chips">
       ${ti?.rem ? `<button data-v="${d.assigned + ti.rem}">Assegna quanto serve · ${eur(ti.rem)}</button>` : ''}
       ${recNeedOf(id, d) ? `<button data-v="${d.assigned + recNeedOf(id, d)}">Copri le ricorrenti · ${eur(recNeedOf(id, d))}</button>` : ''}
@@ -317,12 +356,14 @@ function assignSheet(id) {
       : 'Per una spesa futura: quanto ti serve e entro quando'}</small></div>
       <button class="mini" id="a-goal">${t ? 'Modifica' : 'Imposta'}</button></div>`, s => {
     const inp = s.querySelector('#asg');
-    s.querySelectorAll('.chips button').forEach(b => b.onclick = () => { inp.value = fmtIn(+b.dataset.v); inp.focus(); });
+    const upd = wireCalc(s, inp, d.assigned);
+    s.querySelectorAll('.chips button').forEach(b => b.onclick = () => { inp.value = fmtIn(+b.dataset.v); inp.focus(); upd(); });
     s.querySelector('#a-goal').onclick = () => targetSheet(c);
     if (d.avail < 0) s.querySelector('#a-cover').onclick = () => coverSheet(V.month, id, -d.avail);
     s.querySelector('#a-save').onclick = () => {
-      const v = parseAmt(inp.value);
-      if (Number.isNaN(v) || v < 0) { s.querySelector('#a-err').textContent = 'Scrivi un importo valido, per esempio 120,50'; return; }
+      const v = parseAmt(inp.value, d.assigned);
+      if (Number.isNaN(v)) { s.querySelector('#a-err').textContent = 'Non riesco a calcolarlo: controlla l\'importo, per esempio 120,50+30'; return; }
+      if (v < 0) { s.querySelector('#a-err').textContent = 'Il risultato è negativo: l\'assegnato non può scendere sotto zero'; return; }
       addAssigned(V.month, id, v - d.assigned);
       save(); closeSheet(); render();
       const r = compute(V.month).rta;
@@ -407,8 +448,8 @@ function vRegister() {
   const b = balance(a.id);
   return `<header class="hd"><button class="back" data-act="back">‹ Conti</button><button class="mini" data-act="editAcc" data-id="${a.id}">Modifica</button></header>
     <h1 class="ttl">${esc(a.name)}</h1>
-    <div class="tba alt"><small>Saldo · ${tName(a.type)}</small><b class="${b < 0 ? 'amt neg' : ''}">${eur(b)}</b>
-      ${onBudget(a) ? '' : '<p>Fuori budget: questo conto non entra in "Da assegnare". Le rate pagate da un conto del budget sono giroconti con una categoria.</p>'}</div>
+    <button class="tba alt" data-act="revalue" data-id="${a.id}"><small>Saldo · ${tName(a.type)} · tocca per correggerlo</small><b class="${b < 0 ? 'amt neg' : ''}">${eur(b)}</b>
+      ${onBudget(a) ? '' : '<p>Fuori budget: questo conto non entra in "Da assegnare". Le rate pagate da un conto del budget sono giroconti con una categoria.</p>'}</button>
     ${onBudget(a) ? `<button class="btn pri wide" data-act="newTx" data-id="${a.id}">Nuova transazione</button>`
       : `<div class="row2"><button class="btn pri" data-act="revalue" data-id="${a.id}">Aggiorna ${aGroup(a) === 'loan' ? 'debito' : 'valore'}</button><button class="btn" data-act="newTx" data-id="${a.id}">Giroconto o movimento</button></div>`}
     ${txs.length ? `<div class="grp"><div class="env">${txs.map(txRow).join('')}</div></div>`
@@ -480,7 +521,7 @@ function txSheet(t, accId, pre, onDone) {
   const link = t?.transfer ? S.tx.find(x => x.id === t.transfer) : null;
   const src = t?.transfer ? (t.amount < 0 ? t : link) : t;
   const dst = t?.transfer ? (t.amount < 0 ? link : t) : null;
-  let kind = !t ? (pre?.amount > 0 ? 'in' : 'out') : t.transfer ? 'giro' : t.amount > 0 ? 'in' : 'out';
+  let kind = !t ? (pre?.to ? 'giro' : pre?.amount > 0 ? 'in' : 'out') : t.transfer ? 'giro' : t.amount > 0 ? 'in' : 'out';
   let cat = t ? (t.transfer ? src.cat || dst.cat || '' : t.cat || '') : pre?.cat || '';
   let catTouched = ed || !!pre;
   const P = t ? src : pre;
@@ -490,9 +531,9 @@ function txSheet(t, accId, pre, onDone) {
   const payees = [...new Set(S.tx.filter(x => !x.transfer && x.payee && x.payee !== 'Saldo iniziale').map(x => x.payee))];
   sheet(`<h2>${ed ? 'Modifica transazione' : pre ? 'Conferma ricorrente' : 'Nuova transazione'}</h2>
     <div class="seg" role="group" aria-label="Tipo"><button data-k="out">Uscita</button><button data-k="in">Entrata</button><button data-k="giro">Giroconto</button></div>
-    <label for="t-amt">Importo</label><input id="t-amt" class="big" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${P ? fmtIn(Math.abs(P.amount)) : ''}">
+    <label for="t-amt">Importo</label><input id="t-amt" class="big" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${P ? fmtIn(Math.abs(P.amount)) : ''}">${OPS}
     <label for="t-acc" id="l-acc">Conto</label><select id="t-acc">${accOpts(acc0)}</select>
-    <div id="f-to"><label for="t-to">Verso il conto</label><select id="t-to">${accOpts(dst?.acc || other)}</select></div>
+    <div id="f-to"><label for="t-to">Verso il conto</label><select id="t-to">${accOpts(dst?.acc || pre?.to || other)}</select></div>
     <div id="f-pay"><label for="t-pay">Beneficiario</label><input id="t-pay" list="payees" autocomplete="off" placeholder="Es. Supermercato" value="${esc(P?.payee)}">
       <datalist id="payees">${payees.map(p => `<option value="${esc(p)}">`).join('')}</datalist></div>
     <div id="f-cat"><label for="t-cat" id="l-cat">Categoria</label><select id="t-cat"></select></div>
@@ -537,28 +578,30 @@ function txSheet(t, accId, pre, onDone) {
       if (last && (last.cat !== 'ready' || kind === 'in')) { cat = last.cat; q('#t-cat').innerHTML = catOptions(cat, kind === 'in'); }
     };
     setKind(kind);
+    wireCalc(s, q('#t-amt'));
     if (!ed) setTimeout(() => q('#t-amt').focus(), 250);
     q('#t-save').onclick = () => {
       const err = q('#t-err');
       const amt = parseAmt(q('#t-amt').value);
-      if (!(amt > 0)) { err.textContent = 'Scrivi un importo maggiore di zero'; return; }
+      if (!(amt > 0)) { err.textContent = Number.isNaN(amt) ? 'Non riesco a calcolare l\'importo' : 'Scrivi un importo maggiore di zero'; return; }
       const date = q('#t-date').value || today();
       const acc = q('#t-acc').value, memo = q('#t-memo').value.trim(), ts = Date.now();
       const m = catMode();
       if (m && !cat) { err.textContent = 'Scegli una categoria'; return; }
       const c2 = m ? cat : null;
       const before = c2 && c2 !== 'ready' ? compute(monthOf(date)).cats[c2]?.avail : null;
+      const ri = t?.rec ? {rec: t.rec, occ: t.occ} : link?.rec ? {rec: link.rec, occ: link.occ} : pre?.rec ? {rec: pre.rec, occ: pre.occ} : {};
       if (kind === 'giro') {
         const to = q('#t-to').value;
         if (to === acc) { err.textContent = 'Scegli due conti diversi'; return; }
         if (ed) removeTx(t);
         const a = uid(), b = uid();
-        S.tx.push({id: a, date, acc, payee: '', cat: m === 'out' ? c2 : null, amount: -amt, memo, transfer: b, ts},
+        S.tx.push({id: a, date, acc, payee: '', cat: m === 'out' ? c2 : null, amount: -amt, memo, transfer: b, ts, ...ri},
                   {id: b, date, acc: to, payee: '', cat: m === 'in' ? c2 : null, amount: amt, memo, transfer: a, ts});
       } else {
         if (ed) removeTx(t);
         S.tx.push({id: ed && !t.transfer ? t.id : uid(), date, acc, payee: q('#t-pay').value.trim(), cat: c2, amount: kind === 'out' ? -amt : amt, memo, ts,
-          ...(t?.rec ? {rec: t.rec, occ: t.occ} : pre?.rec ? {rec: pre.rec, occ: pre.occ} : {})});
+          ...ri});
       }
       save(); closeSheet(); onDone?.(); render(); toast(ed ? 'Transazione aggiornata' : 'Transazione salvata');
       const after = before == null ? null : compute(monthOf(date)).cats[c2]?.avail;
@@ -587,7 +630,7 @@ function upcomingBlock() {
   items.sort((a, b) => a[0].localeCompare(b[0]));
   return `<section class="grp"><div class="gh"><span>In arrivo nei prossimi 14 giorni</span></div><div class="env">${items.map(([o, r]) =>
     `<button class="li dim" data-act="recOpen" data-id="${r.id}"><span><span class="nm">${esc(recName(r))}<span class="tag">${r.auto ? 'auto' : 'da confermare'}</span></span>
-    <small>${dLabel(o)} · ${esc(accName(r.acc))} · ${esc(catName(r.cat))}</small></span>
+    <small>${dLabel(o)} · ${esc(accName(r.acc))} · ${esc(recSub(r))}</small></span>
     <span class="amt">${r.amount > 0 ? '+' : ''}${eur(r.amount)}</span></button>`).join('')}</div></section>`;
 }
 function speseList() {
@@ -638,7 +681,18 @@ function occBetween(r, from, to) {
   }
   return out;
 }
-const recName = r => r.payee || catName(r.cat);
+const recName = r => r.payee || (r.to ? 'Verso ' + accName(r.to) : catName(r.cat));
+const recSub = r => r.to ? `Giroconto → ${accName(r.to)}${r.cat ? ' · ' + catName(r.cat) : ''}` : catName(r.cat);
+/* Solo la parte che esce dal budget conta come spesa: un giroconto tra due conti del budget no. */
+const recOut = r => r.amount < 0 && r.cat && r.cat !== 'ready' && (!r.to || (onBudgetId(r.acc) && !onBudgetId(r.to)));
+function recTx(r, date, ts) {
+  const memo = r.memo || '';
+  if (r.to) {
+    const a = uid(), b = uid(), fOn = onBudgetId(r.acc), tOn = onBudgetId(r.to), amt = Math.abs(r.amount);
+    S.tx.push({id: a, date, acc: r.acc, payee: '', cat: fOn && !tOn ? r.cat : null, amount: -amt, memo, transfer: b, rec: r.id, occ: date, ts},
+              {id: b, date, acc: r.to, payee: '', cat: tOn && !fOn ? r.cat : null, amount: amt, memo, transfer: a, ts});
+  } else S.tx.push({id: uid(), date, acc: r.acc, payee: r.payee, cat: r.cat, amount: r.amount, memo, rec: r.id, occ: date, ts});
+}
 /* Registra da sole le ricorrenti automatiche scadute. */
 function processDue() {
   const t0 = today();
@@ -646,7 +700,7 @@ function processDue() {
   for (const r of S.rec) {
     if (!r.auto) continue;
     while (r.next <= t0 && !ended(r, r.next)) {
-      S.tx.push({id: uid(), date: r.next, acc: r.acc, payee: r.payee, cat: r.cat, amount: r.amount, memo: r.memo || '', rec: r.id, occ: r.next, ts: Date.now() + n});
+      recTx(r, r.next, Date.now() + n);
       r.next = nextAfter(r, r.next); n++;
     }
   }
@@ -655,14 +709,14 @@ function processDue() {
 const pending = () => S.rec.filter(r => !r.auto && r.next <= today() && !ended(r, r.next)).sort((a, b) => a.next.localeCompare(b.next));
 function advance(r) { r.next = nextAfter(r, r.next); }
 function confirmRec(r) {
-  S.tx.push({id: uid(), date: r.next, acc: r.acc, payee: r.payee, cat: r.cat, amount: r.amount, memo: r.memo || '', rec: r.id, occ: r.next, ts: Date.now()});
-  const name = recName(r), m = monthOf(r.next), cat = r.cat;
+  recTx(r, r.next, Date.now());
+  const name = recName(r), m = monthOf(r.next), cat = recOut(r) ? r.cat : null;
   advance(r); save(); render(); toast(`${name} registrata`);
-  const av = cat !== 'ready' ? compute(m).cats[cat]?.avail : 0;
+  const av = cat ? compute(m).cats[cat]?.avail : 0;
   if (av < 0) coverSheet(m, cat, -av, `Hai superato il budget di ${catName(cat)}`);
 }
 function editOccurrence(r) {
-  txSheet(null, r.acc, {acc: r.acc, payee: r.payee, cat: r.cat, amount: r.amount, memo: r.memo, date: r.next, rec: r.id, occ: r.next},
+  txSheet(null, r.acc, {acc: r.acc, to: r.to, payee: r.payee, cat: r.cat, amount: r.amount, memo: r.memo, date: r.next, rec: r.id, occ: r.next},
     () => { const x = S.rec.find(y => y.id === r.id); if (x) { advance(x); save(); render(); } });
 }
 function skipRec(r) {
@@ -677,7 +731,7 @@ function recSummary(month, cats) {
   for (const t of S.tx) if (t.rec && t.amount < 0 && monthOf(t.date) === month) paid -= t.amount;
   if (month >= monthOf(today())) {
     for (const r of S.rec) {
-      if (r.amount >= 0 || r.cat === 'ready') continue;
+      if (!recOut(r)) continue;
       const n = occBetween(r, month + '-01', month + '-31').length;
       if (n) up[r.cat] = (up[r.cat] || 0) - r.amount * n;
     }
@@ -689,19 +743,19 @@ function recSummary(month, cats) {
 
 function vRecurring() {
   const pend = pending();
-  const out = S.rec.filter(r => r.amount < 0 && !ended(r, r.next)).reduce((s, r) => s - r.amount * FREQ[r.freq][3], 0);
+  const out = S.rec.filter(r => r.amount < 0 && (!r.to || r.cat) && !ended(r, r.next)).reduce((s, r) => s - r.amount * FREQ[r.freq][3], 0);
   const inc = S.rec.filter(r => r.amount > 0 && !ended(r, r.next)).reduce((s, r) => s + r.amount * FREQ[r.freq][3], 0);
   const list = [...S.rec].sort((a, b) => (ended(a, a.next) - ended(b, b.next)) || a.next.localeCompare(b.next));
   return `<header class="hd"><h1>Ricorrenti</h1><button class="mini" data-act="addRec">Aggiungi</button></header>
     ${pend.map(r => `<div class="due"><small>${r.next === today() ? 'In scadenza oggi' : 'Scaduta il ' + dLabel(r.next)} · da confermare</small>
       <div class="r1"><span class="nm">${esc(recName(r))}</span><span class="big-amt">${r.amount > 0 ? '+' : ''}${eur(r.amount)}</span></div>
-      <div class="r2"><span>${esc(accName(r.acc))} · ${esc(catName(r.cat))}</span><span>${FREQ[r.freq][0].toLowerCase()}</span></div>
+      <div class="r2"><span>${esc(accName(r.acc))} · ${esc(recSub(r))}</span><span>${FREQ[r.freq][0].toLowerCase()}</span></div>
       <div class="btns"><button data-act="recOk" data-id="${r.id}">Conferma</button><button data-act="recEdit" data-id="${r.id}">Modifica</button><button data-act="recSkip" data-id="${r.id}">Salta</button></div></div>`).join('')}
     ${S.rec.length ? `<div class="sum"><div><small>Uscite fisse al mese</small><b>${eur(Math.round(out))}</b></div><div><small>Entrate fisse al mese</small><b>${eur(Math.round(inc))}</b></div></div>
       <section class="grp"><div class="gh"><span>Prossime scadenze</span></div><div class="env">${list.map(r => {
         const fin = ended(r, r.next);
         return `<button class="li${fin ? ' dim' : ''}" data-act="recOpen" data-id="${r.id}"><span><span class="nm">${esc(recName(r))}${r.auto ? '<span class="tag">auto</span>' : ''}</span>
-          <small>${fin ? 'Terminata' : dLabel(r.next)} · ${FREQ[r.freq][0].toLowerCase()} · ${esc(catName(r.cat))}</small></span>
+          <small>${fin ? 'Terminata' : dLabel(r.next)} · ${FREQ[r.freq][0].toLowerCase()} · ${esc(recSub(r))}</small></span>
           <span class="pill ${r.amount > 0 ? 'ok' : 'zero'}">${r.amount > 0 ? '+' : ''}${eur(r.amount)}</span></button>`;
       }).join('')}</div></section>`
       : `<div class="empty"><b>Nessuna spesa ricorrente</b><p>Aggiungi affitto, bollette, abbonamenti e stipendio: alla scadenza Quadra ti chiede di confermarli, o li registra da solo se l'importo è fisso.</p></div>`}`;
@@ -710,15 +764,18 @@ function vRecurring() {
 function recSheet(r) {
   if (!S.accounts.length) { go('conti'); accountSheet(); toast('Prima aggiungi un conto'); return; }
   const ed = !!r;
-  let kind = r && r.amount > 0 ? 'in' : 'out';
+  let kind = r?.to ? 'giro' : r && r.amount > 0 ? 'in' : 'out';
   let cat = r?.cat || '';
-  const accOpts = S.accounts.map(a => `<option value="${a.id}" ${a.id === r?.acc ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
+  const accOpts = sel => S.accounts.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
+  const acc0 = r?.acc || S.accounts.find(onBudget)?.id || S.accounts[0].id;
   sheet(`<h2>${ed ? 'Modifica ricorrente' : 'Nuova ricorrente'}</h2>
-    <div class="seg two" role="group" aria-label="Tipo"><button data-k="out">Uscita</button><button data-k="in">Entrata</button></div>
-    <label for="r-amt">Importo</label><input id="r-amt" class="big" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${r ? fmtIn(Math.abs(r.amount)) : ''}">
-    <label for="r-pay">Beneficiario</label><input id="r-pay" autocomplete="off" placeholder="Es. Affitto, Stipendio, Bolletta luce" value="${esc(r?.payee)}">
-    <label for="r-cat">Categoria</label><select id="r-cat"></select>
-    <label for="r-acc">Conto</label><select id="r-acc">${accOpts}</select>
+    <div class="seg" role="group" aria-label="Tipo"><button data-k="out">Uscita</button><button data-k="in">Entrata</button><button data-k="giro">Giroconto</button></div>
+    <label for="r-amt">Importo</label><input id="r-amt" class="big" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${r ? fmtIn(Math.abs(r.amount)) : ''}">${OPS}
+    <div id="rf-pay"><label for="r-pay">Beneficiario</label><input id="r-pay" autocomplete="off" placeholder="Es. Affitto, Stipendio, Bolletta luce" value="${esc(r?.payee)}"></div>
+    <label for="r-acc" id="rl-acc">Conto</label><select id="r-acc">${accOpts(acc0)}</select>
+    <div id="rf-to"><label for="r-to">Verso il conto</label><select id="r-to">${accOpts(r?.to || S.accounts.find(a => a.id !== acc0 && !onBudget(a))?.id || S.accounts.find(a => a.id !== acc0)?.id)}</select></div>
+    <div id="rf-cat"><label for="r-cat" id="rl-cat">Categoria</label><select id="r-cat"></select></div>
+    <p class="help" id="r-hint"></p>
     <label for="r-freq">Frequenza</label><select id="r-freq">${Object.entries(FREQ).map(([k, v]) => `<option value="${k}" ${(r?.freq || 'm1') === k ? 'selected' : ''}>${v[0]}</option>`).join('')}</select>
     <div class="row2"><div><label for="r-next">${ed ? 'Prossima scadenza' : 'Prima scadenza'}</label><input id="r-next" type="date" value="${r?.next || today()}"></div>
       <div><label for="r-end">Fine (facoltativa)</label><input id="r-end" type="date" value="${r?.end || ''}"></div></div>
@@ -728,25 +785,43 @@ function recSheet(r) {
     <button class="btn pri wide" id="r-save">Salva</button>
     ${ed ? '<button class="btn danger wide" id="r-del">Elimina ricorrente</button>' : ''}`, s => {
     const q = x => s.querySelector(x);
-    const setKind = k => {
-      kind = k;
-      s.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.k === k));
-      if (k === 'in' && !cat) cat = 'ready';
-      if (k === 'out' && cat === 'ready') cat = '';
-      q('#r-cat').innerHTML = catOptions(cat, k === 'in');
+    const catMode = () => {
+      const fOn = onBudgetId(q('#r-acc').value);
+      if (kind !== 'giro') return fOn ? kind : null;
+      const tOn = onBudgetId(q('#r-to').value);
+      return fOn === tOn ? null : fOn ? 'out' : 'in';
     };
+    const refresh = () => {
+      const m = catMode();
+      q('#rf-to').classList.toggle('hide', kind !== 'giro');
+      q('#rf-pay').classList.toggle('hide', kind === 'giro');
+      q('#rf-cat').classList.toggle('hide', !m);
+      q('#rl-acc').textContent = kind === 'giro' ? 'Dal conto' : 'Conto';
+      q('#r-hint').textContent = kind !== 'giro' ? '' : m === 'out'
+        ? 'Il conto di arrivo è fuori budget (es. PAC o mutuo): la categoria dice da quale busta escono i soldi.'
+        : m === 'in' ? 'I soldi entrano nel budget da un conto fuori budget.' : 'Giroconto tra due conti del budget: non serve una categoria.';
+      if (!m) return;
+      if (m === 'in' && !cat) cat = 'ready';
+      if (m === 'out' && cat === 'ready') cat = '';
+      q('#r-cat').innerHTML = catOptions(cat, m === 'in');
+    };
+    const setKind = k => { kind = k; s.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.k === k)); refresh(); };
     s.querySelectorAll('.seg button').forEach(b => b.onclick = () => setKind(b.dataset.k));
+    q('#r-acc').onchange = refresh; q('#r-to').onchange = refresh;
     q('#r-cat').onchange = e => { cat = e.target.value; };
     setKind(kind);
+    wireCalc(s, q('#r-amt'));
     q('#r-save').onclick = () => {
       const err = q('#r-err'), amt = parseAmt(q('#r-amt').value), next = q('#r-next').value, end = q('#r-end').value;
+      const m = catMode(), acc = q('#r-acc').value, to = q('#r-to').value;
       if (!(amt > 0)) { err.textContent = 'Scrivi un importo maggiore di zero'; return; }
-      if (!cat) { err.textContent = 'Scegli una categoria'; return; }
+      if (kind === 'giro' && to === acc) { err.textContent = 'Scegli due conti diversi'; return; }
+      if (m && !cat) { err.textContent = 'Scegli una categoria'; return; }
       if (!next) { err.textContent = 'Scegli la data della scadenza'; return; }
       if (end && end < next) { err.textContent = 'La fine è prima della scadenza'; return; }
       const freq = q('#r-freq').value;
-      const data = {amount: kind === 'out' ? -amt : amt, payee: q('#r-pay').value.trim(), cat, acc: q('#r-acc').value, freq,
-        end: end || '', auto: q('#r-auto').checked, memo: q('#r-memo').value.trim()};
+      const data = {amount: kind === 'in' ? amt : -amt, payee: kind === 'giro' ? '' : q('#r-pay').value.trim(), cat: m ? cat : null, acc,
+        to: kind === 'giro' ? to : '', freq, end: end || '', auto: q('#r-auto').checked, memo: q('#r-memo').value.trim()};
       if (ed) {
         if (next !== r.next || freq !== r.freq) { data.start = next; data.next = next; }
         Object.assign(r, data);
@@ -759,18 +834,30 @@ function recSheet(r) {
   });
 }
 
+/* Correzione del saldo: registra la differenza. Nei conti del budget va in "Da assegnare"
+   (in più o in meno); nei conti fuori budget aggiorna solo il valore. */
 function revalueSheet(a) {
-  const b = balance(a.id), loan = aGroup(a) === 'loan';
-  sheet(`<h2>${esc(a.name)}</h2><p class="sub">${loan ? 'Debito residuo' : 'Valore'} attuale: ${eur(b)}</p>
-    <label for="v-new">${loan ? 'Nuovo debito residuo' : 'Nuovo valore'}</label><input id="v-new" class="big" inputmode="decimal" autocomplete="off" value="${fmtIn(Math.abs(b))}">
+  const b = balance(a.id), g = aGroup(a), loan = g === 'loan', on = onBudget(a);
+  sheet(`<h2>${esc(a.name)}</h2><p class="sub">${loan ? 'Debito residuo' : 'Saldo'} in Quadra: ${eur(b)}</p>
+    <label for="v-new">${loan ? 'Debito residuo effettivo' : on ? 'Saldo effettivo' : 'Valore di oggi'}</label>
+    <input id="v-new" class="big" inputmode="decimal" autocomplete="off" value="${loan ? fmtIn(Math.abs(b)) : fmtIn(b)}">${OPS}
+    <p class="help" id="v-diff"></p>
     <label for="v-date">Data</label><input id="v-date" type="date" value="${today()}">
     <p class="err" id="v-err"></p><button class="btn pri wide" id="v-save">Salva</button>`, s => {
+    const inp = s.querySelector('#v-new'), diff = s.querySelector('#v-diff');
+    const val = () => { const v = parseAmt(inp.value); return Number.isNaN(v) ? v : loan ? -Math.abs(v) : v; };
+    const upd = () => {
+      const v = val();
+      diff.textContent = Number.isNaN(v) || v === b ? (on ? 'Scrivi il saldo che vedi nell\'app della banca: Quadra registra la differenza.' : '')
+        : `Differenza ${v > b ? '+' : ''}${eur(v - b)}${on ? (v > b ? ': viene aggiunta a "Da assegnare".' : ': viene tolta da "Da assegnare".') : '.'}`;
+    };
+    inp.addEventListener('input', upd); wireCalc(s, inp); upd();
     s.querySelector('#v-save').onclick = () => {
-      let v = parseAmt(s.querySelector('#v-new').value);
+      const v = val();
       if (Number.isNaN(v)) { s.querySelector('#v-err').textContent = 'Scrivi un importo valido'; return; }
-      if (loan) v = -Math.abs(v);
-      if (v !== b) S.tx.push({id: uid(), date: s.querySelector('#v-date').value || today(), acc: a.id, payee: loan ? 'Aggiornamento debito' : 'Aggiornamento valore', cat: null, amount: v - b, memo: '', ts: Date.now()});
-      save(); closeSheet(); render(); toast('Valore aggiornato');
+      if (v !== b) S.tx.push({id: uid(), date: s.querySelector('#v-date').value || today(), acc: a.id,
+        payee: on ? 'Correzione saldo' : loan ? 'Aggiornamento debito' : 'Aggiornamento valore', cat: on ? 'ready' : null, amount: v - b, memo: '', ts: Date.now()});
+      save(); closeSheet(); render(); toast(v === b ? 'Saldo invariato' : on ? 'Saldo corretto' : 'Valore aggiornato');
     };
   });
 }
@@ -852,7 +939,7 @@ function vMore() {
     <section class="grp"><div class="gh"><span>Dati</span></div><div class="env">
       <button class="li" data-act="sample"><span><span class="nm">Carica dati di esempio</span><small>Per provare l'app; sostituisce i dati attuali</small></span><span class="chev">›</span></button>
       <button class="li" data-act="reset"><span><span class="nm amt neg">Cancella tutti i dati</span></span></button></div></section>
-    <p class="foot">Quadra 0.4 · i tuoi dati restano su questo dispositivo</p>`;
+    <p class="foot">Quadra 0.5 · i tuoi dati restano su questo dispositivo</p>`;
 }
 function vManage() {
   const groups = byOrder(S.groups).map(g => {

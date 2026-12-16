@@ -186,3 +186,7 @@ input[type=date]{appearance:none;-webkit-appearance:none}
 .key{display:flex;gap:16px;flex-wrap:wrap;margin-top:10px;font-weight:700;font-size:14px}
 .key .dot{margin-right:6px}
 .kv.flat{background:none;padding:0;margin:0 0 6px}
+
+.ops{display:flex;align-items:center;gap:8px;margin-top:8px}
+.ops button{width:48px;height:44px;border-radius:12px;border:2px solid var(--line);background:var(--card);font-size:22px;font-weight:800;color:var(--terra)}
+.calc{margin-left:auto;font-weight:900;font-variant-numeric:tabular-nums;color:var(--ink)}
