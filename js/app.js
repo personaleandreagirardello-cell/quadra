@@ -286,17 +286,26 @@ function catRowC(c, d) {
 const monthsBetween = (a, b) => (+b.slice(0, 4) * 12 + +b.slice(5)) - (+a.slice(0, 4) * 12 + +a.slice(5));
 const mShort = m => MESI[+m.slice(5) - 1].toLowerCase() + ' ' + m.slice(0, 4);
 const EVERY = {0: 'Una volta', 1: 'Ogni mese', 2: 'Ogni 2 mesi', 3: 'Ogni 3 mesi', 4: 'Ogni 4 mesi', 6: 'Ogni 6 mesi', 12: 'Ogni anno'};
+/* Scadenza dell'obiettivo come data AAAA-MM-GG. I vecchi obiettivi avevano solo il mese:
+   valgono come l'ultimo giorno di quel mese. Se si ripete, avanza di N mesi tenendo lo stesso giorno. */
+const lastDay = m => fromDate(new Date(+m.slice(0, 4), +m.slice(5), 0));
+function shiftDate(d, k) {
+  const m = addMonth(d.slice(0, 7), k), last = +lastDay(m).slice(8);
+  return `${m}-${pad(Math.min(+d.slice(8), last))}`;
+}
 function targetBy(t, month) {
-  let by = t.by;
-  if (t.every) while (by < month) by = addMonth(by, t.every);
+  const base = t.by.length === 7 ? lastDay(t.by) : t.by;
+  let by = base, k = 0;
+  if (t.every) while (by.slice(0, 7) < month) { k += t.every; by = shiftDate(base, k); }
   return by;
 }
+const byLabel = d => 'il ' + dLabel(d);
 function tLine(t, month) {
   const day = t.day ? ` entro il ${t.day}` : '';
   if (t.type === 'month') return `${eur(t.amount)} ogni mese${day}`;
   if (t.type === 'refill') return `Ricarica fino a ${eur(t.amount)}${day}`;
   const by = targetBy(t, month || monthOf(today()));
-  return `${eur(t.amount)} entro ${mShort(by)}${t.every ? ' · ' + EVERY[t.every].toLowerCase() : ''}`;
+  return `${eur(t.amount)} entro ${byLabel(by)}${t.every ? ' · ' + EVERY[t.every].toLowerCase() : ''}`;
 }
 function targetInfo(c, d, month) {
   const t = c.target;
@@ -313,14 +322,14 @@ function targetInfo(c, d, month) {
     return {rem, need: Math.max(0, t.amount - d.carry), pct: (d.carry + d.assigned) / t.amount * 100, line, due,
       text: rem ? `Servono ${eur(rem)} per arrivare a ${eur(t.amount)}` : `Ricaricata fino a ${eur(t.amount)}`};
   }
-  const by = targetBy(t, month), left = monthsBetween(month, by) + 1;
-  if (d.avail >= t.amount) return {rem: 0, need: 0, pct: 100, line, text: `Obiettivo raggiunto · ${eur(t.amount)} entro ${mShort(by)}`};
+  const by = targetBy(t, month), left = monthsBetween(month, by.slice(0, 7)) + 1;
+  if (d.avail >= t.amount) return {rem: 0, need: 0, pct: 100, line, text: `Obiettivo raggiunto · ${eur(t.amount)} entro ${byLabel(by)}`};
   if (left <= 0) return {rem: 0, need: 0, pct: Math.max(0, d.avail) / t.amount * 100, line, text: `Scadenza passata · mancano ${eur(t.amount - d.avail)}`};
   const need = Math.max(0, Math.ceil((t.amount - d.carry) / left));
   const rem = Math.max(0, need - d.assigned);
   return {rem, need, pct: Math.max(0, d.avail) / t.amount * 100, line, due: left === 1 ? 'questo mese' : '',
-    text: rem ? `Servono ${eur(rem)} questo mese per avere ${eur(t.amount)} entro ${mShort(by)}`
-      : `In linea per ${eur(t.amount)} entro ${mShort(by)}`};
+    text: rem ? `Servono ${eur(rem)} questo mese per avere ${eur(t.amount)} entro ${byLabel(by)}`
+      : `In linea per ${eur(t.amount)} entro ${byLabel(by)}`};
 }
 function catRow(c, d) {
   const spent = Math.max(0, -d.activity);
@@ -490,7 +499,7 @@ function targetSheet(c) {
     <div class="seg" role="group" aria-label="Tipo di obiettivo"><button data-k="month">Ogni mese</button><button data-k="refill">Ricarica</button><button data-k="date">Entro una data</button></div>
     <label for="g-amt" id="g-al">Mi servono</label><input id="g-amt" class="big" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${fmtIn(t?.amount)}">
     <div id="g-dayf"><label for="g-day">Entro il giorno (facoltativo)</label><input id="g-day" inputmode="numeric" placeholder="Es. 15" autocomplete="off" value="${t?.day || ''}"></div>
-    <div id="g-byf"><label for="g-by">Entro</label><input id="g-by" type="month" value="${t?.by || addMonth(monthOf(today()), 6)}">
+    <div id="g-byf"><label for="g-by">Entro il</label><input id="g-by" type="date" min="${today()}" value="${t?.by ? (t.by.length === 7 ? lastDay(t.by) : t.by) : lastDay(addMonth(monthOf(today()), 6))}">
       <label for="g-ev">Poi si ripete</label><select id="g-ev">${Object.entries(EVERY).filter(([k]) => k !== '1').map(([k, v]) => `<option value="${k}" ${+(t?.every || 0) === +k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
     <p class="help" id="g-help"></p>
     <p class="err" id="g-err"></p>
@@ -515,7 +524,7 @@ function targetSheet(c) {
       const amount = parseAmt(q('#g-amt').value);
       if (!(amount > 0)) { q('#g-err').textContent = 'Scrivi l\'importo dell\'obiettivo'; return; }
       const by = q('#g-by').value, day = +q('#g-day').value || 0, every = +q('#g-ev').value || 0;
-      if (type === 'date' && !/^\d{4}-\d{2}$/.test(by)) { q('#g-err').textContent = 'Scegli il mese entro cui ti serve'; return; }
+      if (type === 'date' && !/^\d{4}-\d{2}-\d{2}$/.test(by)) { q('#g-err').textContent = 'Scegli il giorno entro cui ti servono i soldi'; return; }
       if (type !== 'date' && (day < 0 || day > 31)) { q('#g-err').textContent = 'Il giorno va da 1 a 31'; return; }
       c.target = type === 'date' ? {type, amount, by, ...(every ? {every} : {})} : {type, amount, ...(day ? {day} : {})};
       save(); closeSheet(); render(); toast('Obiettivo salvato');
@@ -1119,7 +1128,7 @@ function vMore() {
     <section class="grp"><div class="gh"><span>Dati</span></div><div class="env">
       <button class="li" data-act="sample"><span><span class="nm">Carica dati di esempio</span><small>Per provare l'app; sostituisce i dati attuali</small></span><span class="chev">›</span></button>
       <button class="li" data-act="reset"><span><span class="nm amt neg">Cancella tutti i dati</span></span></button></div></section>
-    <p class="foot">Quadra 0.6 · i tuoi dati restano su questo dispositivo</p>`;
+    <p class="foot">Quadra 0.6.1 · i tuoi dati restano su questo dispositivo</p>`;
 }
 function vManage() {
   const groups = byOrder(S.groups).map(g => {
@@ -1242,7 +1251,7 @@ function sample() {
   A(pm, 'Affitto o mutuo', 65000); A(pm, 'Spesa', 40000); A(pm, 'Bollette', 12000); A(pm, 'Fondo emergenza', 25000);
   A(m, 'Affitto o mutuo', 65000); A(m, 'Spesa', 40000); A(m, 'Bollette', 12000); A(m, 'Internet e telefono', 2990);
   A(m, 'Trasporti', 12000); A(m, 'Ristoranti', 10000); A(m, 'Regali', 15000); A(m, 'Fondo emergenza', 20000);
-  d.categories.find(c => c.name === 'Vacanze').target = {type: 'date', amount: 120000, by: addMonth(m, 7)};
+  d.categories.find(c => c.name === 'Vacanze').target = {type: 'date', amount: 120000, by: addMonth(m, 7) + '-15'};
   d.categories.find(c => c.name === 'Spesa').target = {type: 'month', amount: 40000};
   d.categories.find(c => c.name === 'Ristoranti').target = {type: 'month', amount: 12000};
   const t0 = today(), R = (payee, c, amount, freq, start, next, auto, acc = cc) => d.rec.push({id: uid(), payee, cat: c, amount, freq, start, next, auto, acc, end: '', memo: ''});
